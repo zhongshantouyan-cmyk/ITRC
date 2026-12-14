@@ -70,7 +70,11 @@
   <!-- 申請核銷 -->
   <section id="tab-apply" class="none">
     <div class="surface" style="margin-bottom:16px">
-      <h3 style="margin:0 0 12px;color:var(--navy);font-size:15px">填寫核銷申請</h3>
+      <h3 id="ap_title" style="margin:0 0 12px;color:var(--navy);font-size:15px">填寫核銷申請</h3>
+      <div id="ap_resubmit" class="none" style="margin-bottom:12px" role="status">
+        <p id="ap_resubmitinfo" class="muted"></p>
+        <button class="btn ghost sm" onclick="cancelResubmission()">取消補件</button>
+      </div>
       <div class="row3">
         <div><label>金額（元）</label><input id="ap_amount" type="number" min="0" step="1" placeholder="0"></div>
         <div><label>類別</label><input id="ap_cat" list="catlist" placeholder="例：場地 / 餐飲 / 文具"></div>
@@ -85,9 +89,10 @@
       <label style="margin-top:12px">備註（選填）</label>
       <input id="ap_note" placeholder="補充說明">
       <label style="margin-top:12px">發票／收據佐證（選填，圖片）</label>
-      <input id="ap_file" type="file" accept="image/*">
-      <div class="muted" id="ap_fileinfo"></div>
-      <div style="margin-top:16px"><button class="btn gold" onclick="submitReimb()">送出申請</button></div>
+      <input id="ap_file" type="file" accept="image/png,image/jpeg,image/webp,image/gif">
+      <div class="muted" id="ap_fileinfo" role="status" aria-live="polite"></div>
+      <button class="btn ghost sm" style="margin-top:6px" onclick="removeReceipt()">移除附件</button>
+      <div style="margin-top:16px"><button id="ap_submit" class="btn gold" onclick="submitReimb()">送出申請</button></div>
     </div>
     <h3 style="margin:0 0 8px;color:var(--navy);font-size:15px">我的核銷紀錄</h3>
     <div id="myList"></div>
@@ -140,7 +145,8 @@
 var FINANCE_LIVE = true;
 var LEDGER=[], REIMB=[], fbLedger=null, fbReimb=null, ACTIVE='';
 var financeGeneration=0, financeConnected=false, financeLoaded={ledger:false,reimb:false}, financeListeners=[], financeBusy=false;
-var financeFailure='', pendingClaimId='';
+var financeFailure='', pendingClaimId='', pendingLedgerId='', resubmitSourceKey='';
+var pendingReceipt='', receiptReader=null, receiptGeneration=0, receiptReading=false, receiptError='';
 var ME=function(){return ITRCAuth.user||{};};
 function $(id){return document.getElementById(id);}
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(m){return({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]);});}
@@ -159,7 +165,7 @@ ITRCAuth.init({onChange:onAuth});
 function onAuth(user){ stopFinance(); renderWho(); renderGate(); }
 function stopFinance(){
   financeGeneration++; financeListeners.forEach(function(x){x.ref.off('value',x.fn);}); financeListeners=[];
-  LEDGER=[];REIMB=[];fbLedger=null;fbReimb=null;financeConnected=false;financeLoaded={ledger:false,reimb:false};financeBusy=false;financeFailure='';pendingClaimId='';
+  LEDGER=[];REIMB=[];fbLedger=null;fbReimb=null;financeConnected=false;financeLoaded={ledger:false,reimb:false};financeBusy=false;financeFailure='';pendingClaimId='';pendingLedgerId='';resubmitSourceKey='';clearReceipt();
   var app=$('app');if(app)app.innerHTML='';
 }
 function financeStatus(message){var el=$('financeStatus');if(el)el.textContent=message;}
@@ -168,7 +174,7 @@ function updateFinanceStatus(){financeStatus(financeFailure || (financeBusy?'正
 function financeWatch(ref,read){
   var generation=financeGeneration;
   var fn=function(s){if(generation!==financeGeneration)return;read(s);updateFinanceStatus();};
-  ref.on('value',fn,function(){if(generation!==financeGeneration)return;financeGeneration++;financeListeners.forEach(function(x){x.ref.off('value',x.fn);});financeListeners=[];LEDGER=[];REIMB=[];financeLoaded={ledger:false,reimb:false};financeBusy=false;financeFailure='讀取被拒絕或中斷；未切換成其他資料。請重新登入或聯絡資訊組。';financeConnected=false;renderAll();updateFinanceStatus();});
+  ref.on('value',fn,function(){if(generation!==financeGeneration)return;financeGeneration++;financeListeners.forEach(function(x){x.ref.off('value',x.fn);});financeListeners=[];LEDGER=[];REIMB=[];financeLoaded={ledger:false,reimb:false};financeBusy=false;pendingClaimId='';pendingLedgerId='';resubmitSourceKey='';clearReceipt();financeFailure='讀取被拒絕或中斷；未切換成其他資料。請重新登入或聯絡資訊組。';financeConnected=false;renderAll();updateFinanceStatus();});
   financeListeners.push({ref:ref,fn:fn});
 }
 async function financeWrite(action,success){
@@ -238,7 +244,7 @@ function initData(){
   if(ITRCAuth.isDev()){
     try{LEDGER=JSON.parse(localStorage.getItem('itrc_fin_ledger')||'[]');}catch(e){LEDGER=[];}
     try{REIMB=JSON.parse(localStorage.getItem('itrc_fin_reimb')||'[]');}catch(e){REIMB=[];}
-    LEDGER=ITRCFinance.rows(LEDGER);REIMB=ITRCFinance.rows(REIMB);renderAll();updateFinanceStatus();
+    LEDGER=localFinanceRows(LEDGER);REIMB=localFinanceRows(REIMB);renderAll();updateFinanceStatus();
   }else{
     var db=ITRCAuth.db;
     fbLedger=db.ref('finance/ledger'); fbReimb=db.ref('finance/reimbursements');
@@ -249,32 +255,78 @@ function initData(){
     financeWatch(query,function(s){REIMB=ITRCFinance.rows(s.val());financeLoaded.reimb=true;renderAll();});
   }
 }
-function saveLocalFinance(){localStorage.setItem('itrc_fin_ledger',JSON.stringify(LEDGER));localStorage.setItem('itrc_fin_reimb',JSON.stringify(REIMB));renderAll();}
+function localFinanceRows(value){return Array.isArray(value)?value.filter(Boolean).map(function(row,i){return Object.assign({},row,{_key:row._key||row.id||String(i)});}):ITRCFinance.rows(value);}
+function keyedFinance(list){var out={};list.forEach(function(row){out[row._key||row.id]=ITRCFinance.clean(row);});return out;}
+function saveLocalFinance(){localStorage.setItem('itrc_fin_ledger',JSON.stringify(keyedFinance(LEDGER)));localStorage.setItem('itrc_fin_reimb',JSON.stringify(keyedFinance(REIMB)));renderAll();}
 function replaceLocal(list,key,row){var at=list.findIndex(function(x){return (x._key||x.id)===key;});var value=Object.assign({},row,{_key:key});if(at<0)list.push(value);else list[at]=value;}
 function writeClaim(key,row){if(ITRCAuth.isDev()){replaceLocal(REIMB,key,row);saveLocalFinance();return Promise.resolve();}return fbReimb.child(key).set(row);}
 function writeLedger(key,row){if(ITRCAuth.isDev()){replaceLocal(LEDGER,key,row);saveLocalFinance();return Promise.resolve();}return fbLedger.child(key).set(row);}
 
 /* ───── 申請核銷 ───── */
-var pendingReceipt='';
-if(document.addEventListener) document.addEventListener('change',function(e){
-  if(e.target&&e.target.id==='ap_file'){
-    var f=e.target.files[0]; pendingReceipt=''; $('ap_fileinfo').textContent='';
-    if(!f)return;
-    if(f.size>1800000){ alert('圖片太大（>1.8MB），請壓縮後再上傳。'); e.target.value=''; return; }
-    var r=new FileReader(); r.onload=function(){ pendingReceipt=r.result; $('ap_fileinfo').textContent='已附圖：'+f.name; }; r.readAsDataURL(f);
-  }
-});
+function clearReceipt(){
+  receiptGeneration++;var reader=receiptReader;receiptReader=null;pendingReceipt='';receiptReading=false;receiptError='';
+  if(reader&&reader.readyState===1)reader.abort();
+  if($('ap_file'))$('ap_file').value='';if($('ap_fileinfo'))$('ap_fileinfo').textContent='';
+}
+function removeReceipt(){if(financeBusy){alert('正在儲存，請稍候。');return;}clearReceipt();}
+function selectReceipt(file){
+  if(financeBusy){alert('正在儲存，請稍候。');return;}
+  clearReceipt();if(!file)return;
+  var generation=receiptGeneration,authGeneration=financeGeneration;
+  function current(){return generation===receiptGeneration&&authGeneration===financeGeneration;}
+  function failed(message){if(!current())return;receiptReader=null;pendingReceipt='';receiptReading=false;receiptError=message;$('ap_fileinfo').textContent=message+' 請重新選擇圖片，或按「移除附件」後再送出。';}
+  if(!/^image\/(png|jpeg|jpg|webp|gif)$/.test(file.type)){failed('收據僅支援 PNG、JPEG、WebP 或 GIF 圖片。');return;}
+  if(file.size>1800000){failed('圖片太大（超過 1.8MB），請先壓縮。');return;}
+  receiptReading=true;$('ap_fileinfo').textContent='正在讀取收據，完成後才能送出…';
+  var reader=new FileReader();receiptReader=reader;
+  reader.onerror=function(){failed('收據讀取失敗。');};
+  reader.onabort=function(){failed('收據讀取已中止。');};
+  reader.onload=function(){
+    if(!current())return;receiptReader=null;
+    var data;try{data=ITRCFinance.receiptData(reader.result);}catch(e){failed(e.message);return;}
+    var preview=new Image();
+    preview.onerror=function(){failed('收據不是可開啟的圖片。');};
+    preview.onload=function(){if(!current())return;pendingReceipt=data;receiptReading=false;receiptError='';$('ap_fileinfo').textContent='已附圖：'+file.name;};
+    preview.src=data;
+  };
+  try{reader.readAsDataURL(file);}catch(e){failed('收據讀取失敗。');}
+}
+if(document.addEventListener) document.addEventListener('change',function(e){if(e.target&&e.target.id==='ap_file')selectReceipt(e.target.files[0]);});
+function replacementFor(row){var source=row._key||row.id;return REIMB.find(function(r){return r.resubmissionOf===source;});}
+function resetApplication(){
+  pendingClaimId='';resubmitSourceKey='';clearReceipt();
+  ['ap_amount','ap_item','ap_note','ap_cat','ap_acct'].forEach(function(id){if($(id))$(id).value='';});
+  if($('ap_title'))$('ap_title').textContent='填寫核銷申請';if($('ap_submit'))$('ap_submit').textContent='送出申請';
+  if($('ap_resubmit'))$('ap_resubmit').classList.toggle('none',true);if($('ap_resubmitinfo'))$('ap_resubmitinfo').textContent='';
+}
+function cancelResubmission(){if(financeBusy){alert('正在儲存，請稍候。');return;}resetApplication();}
+function startResubmission(id){
+  if(!ITRCAuth.can('apply')||financeBusy)return;
+  var source=REIMB.find(function(row){return row.id===id;});
+  if(!source||source.status!=='rejected'||source.byUid!==ME().uid){alert('只能補件重送自己的已退回申請。');return;}
+  if(replacementFor(source)){alert('這張退回單已經補件重送，請查看新的核銷紀錄。');return;}
+  var newKey;try{newKey=ITRCFinance.resubmissionKey(source);}catch(e){alert(e.message);return;}
+  resetApplication();resubmitSourceKey=source._key||source.id;pendingClaimId=newKey;
+  Object.keys({amount:1,item:1,note:1,cat:1,account:1,date:1,payMethod:1}).forEach(function(field){var id={account:'ap_acct',payMethod:'ap_pay'}[field]||'ap_'+field;$(id).value=source[field]||'';});
+  try{pendingReceipt=ITRCFinance.receiptData(source.receipt);$('ap_fileinfo').textContent=pendingReceipt?'沿用原收據，可重新選圖或移除附件。':'';}
+  catch(e){receiptError='原附件格式需重新確認。';$('ap_fileinfo').textContent='原附件保留在退回紀錄；請重新選圖，或按「移除附件」後送出。';}
+  $('ap_title').textContent='補件重送';$('ap_submit').textContent='送出補件';$('ap_resubmit').classList.toggle('none',false);
+  $('ap_resubmitinfo').textContent='退回原因：'+(source.rejectReason||'未註明')+'。送出後會新增一張補件單，原退回紀錄與收據保留。';
+  go('apply');$('ap_item').focus();
+}
 function togglePay(){ var w=$('ap_acctwrap'); if(w) w.style.display=($('ap_pay')&&$('ap_pay').value==='cash')?'none':''; }
 async function submitReimb(){
   if(!ITRCAuth.can('apply'))return;
+  if(receiptReading){alert('收據仍在讀取，請等候完成後再送出。');return;}
+  if(receiptError){alert('收據尚未準備完成，請重新選擇圖片或移除附件。');return;}
+  var source=resubmitSourceKey?REIMB.find(function(row){return (row._key||row.id)===resubmitSourceKey;}):null;
+  if(resubmitSourceKey&&(!source||replacementFor(source))){alert('原申請已更新或已有補件，請重新載入核銷紀錄。');return;}
   if(!pendingClaimId)pendingClaimId=ITRCAuth.isDev()?uid():fbReimb&&fbReimb.push().key;
-  var row;try{row=ITRCFinance.claim({amount:$('ap_amount').value,item:$('ap_item').value,cat:$('ap_cat').value,
-    date:$('ap_date').value||today(),payMethod:$('ap_pay').value,account:$('ap_acct').value,note:$('ap_note').value,receipt:pendingReceipt},ME(),pendingClaimId,new Date().toISOString());}catch(e){alert(e.message);return;}
-  if(!await financeWrite(function(){return writeClaim(pendingClaimId,row);},'已送出核銷申請'))return;
-  pendingClaimId='';
-  $('ap_amount').value='';$('ap_item').value='';$('ap_note').value='';$('ap_cat').value='';
-  if($('ap_acct'))$('ap_acct').value='';
-  $('ap_file').value='';pendingReceipt='';$('ap_fileinfo').textContent='';
+  var row;try{var fields={amount:$('ap_amount').value,item:$('ap_item').value,cat:$('ap_cat').value,
+    date:$('ap_date').value||today(),payMethod:$('ap_pay').value,account:$('ap_acct').value,note:$('ap_note').value,receipt:pendingReceipt};
+    row=source?ITRCFinance.resubmit(source,fields,ME(),new Date().toISOString()):ITRCFinance.claim(fields,ME(),pendingClaimId,new Date().toISOString());}catch(e){alert(e.message);return;}
+  if(!await financeWrite(function(){return writeClaim(row.id,row);},source?'已送出補件，原退回紀錄已保留':'已送出核銷申請'))return;
+  resetApplication();
 }
 
 /* ───── 渲染 ───── */
@@ -286,9 +338,14 @@ function renderAll(){
 }
 function statusPill(s){var known=Object.prototype.hasOwnProperty.call(STATUS_LABEL,s);return '<span class="pill s-'+(known?s:'unknown')+'">'+(known?STATUS_LABEL[s]:'未知狀態')+'</span>';}
 function payText(r){ if(!r.payMethod)return '（未註明）'; if(r.payMethod==='cash')return '現金（已支付）'; return '匯款 · '+esc(r.account||'（未填帳戶）'); }
-function receiptCell(r){return r.receipt?'<img class="receipt" src="'+esc(r.receipt)+'" onclick="viewReceipt(\''+eventId(r.id)+'\')">':'<span class="muted">—</span>';}
+function receiptCell(r){
+  if(!r.receipt)return '<span class="muted">—</span>';
+  try{ITRCFinance.receiptData(r.receipt);}catch(e){return '<span class="muted">舊附件格式需確認（原始資料保留）</span>';}
+  return '<img class="receipt" alt="收據" src="'+esc(r.receipt)+'" onclick="viewReceipt(\''+eventId(r.id)+'\')">';
+}
 function viewReceipt(id){
   var r=REIMB.find(function(x){return x.id===id;}); if(!r||!r.receipt)return;
+  try{ITRCFinance.receiptData(r.receipt);}catch(e){alert('這筆舊附件格式無法預覽；原始內容仍保留，請由申請人補件。');return;}
   var w=window.open('','_blank');                       // data: URL 無法當作頂層網址直接開，改用包一層 HTML
   if(!w){alert('瀏覽器擋掉了新分頁，請允許彈出視窗。');return;}
   w.document.write('<!doctype html><meta charset="utf-8"><title>收據</title>'
@@ -303,19 +360,23 @@ function renderMyList(){
     mine.map(function(r){return '<tr><td>'+esc(r.date)+'</td><td>'+esc(r.cat)+'</td><td>'+esc(r.item)
       +(r.payMethod?'<div class="muted">'+payText(r)+'</div>':'')
       +(r.rejectReason?'<div class="muted">退回原因：'+esc(r.rejectReason)+'</div>':'')
-      +'</td><td class="num">'+money(r.amount)+'</td><td>'+receiptCell(r)+'</td><td>'+statusPill(r.status)+'</td></tr>';}).join(''))
+      +(r.resubmissionOf?'<div class="muted">補件申請 · 原退回紀錄已保留</div>':'')
+      +'</td><td class="num">'+money(r.amount)+'</td><td>'+receiptCell(r)+'</td><td>'+statusPill(r.status)
+      +(r.status==='rejected'?(replacementFor(r)?'<div class="muted">已補件重送</div>':'<div style="margin-top:6px"><button class="btn ghost sm" onclick="startResubmission(\''+eventId(r.id)+'\')">補件重送</button></div>'):'')+'</td></tr>';}).join(''))
     : '<div class="empty">還沒有核銷紀錄。</div>';
 }
 
 function renderReview(){
   var list=REIMB.filter(function(r){return r.status==='submitted';}).slice().reverse();
   $('reviewList').innerHTML = list.length ? list.map(function(r){
+    var source=r.resubmissionOf&&REIMB.find(function(x){return (x._key||x.id)===r.resubmissionOf;});
     return '<div class="surface" style="margin-bottom:10px">'
       +'<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:baseline">'
       +'<b style="color:var(--navy)">'+money(r.amount)+'</b> · '+esc(r.cat||'未分類')
       +'<span class="muted">'+esc(r.item)+'</span>'
       +'<span class="muted" style="margin-left:auto">'+esc(r.byName)+' · '+esc(r.date)+'</span></div>'
       +(r.note?'<div class="muted" style="margin-top:4px">備註：'+esc(r.note)+'</div>':'')
+      +(r.resubmissionOf?'<div class="muted" style="margin-top:4px">補件重送 · 前次退回原因：'+esc(source&&source.rejectReason||'請查原退回紀錄')+'</div>':'')
       +'<div class="muted" style="margin-top:4px">付款：'+payText(r)+'</div>'
       +(r.receipt?'<div style="margin-top:8px">'+receiptCell(r)+'</div>':'')
       +(r.byUid===ME().uid?'<div class="muted" style="margin-top:12px">這是你的申請，請由另一位正副社長使用自己的帳號簽核。</div>'
@@ -373,9 +434,19 @@ async function postToLedger(id){
 }
 async function addLedger(){
   if(!ITRCAuth.can('treasury'))return;
-  var key=ITRCAuth.isDev()?uid():fbLedger&&fbLedger.push().key,next;
+  if(!pendingLedgerId)pendingLedgerId=ITRCAuth.isDev()?uid():fbLedger&&fbLedger.push().key;
+  var key=pendingLedgerId,next;
   try{next=ITRCFinance.manual({amount:$('ld_amount').value,date:$('ld_date').value||today(),type:$('ld_type').value,cat:$('ld_cat').value,item:$('ld_item').value},ME(),key,new Date().toISOString());}catch(e){alert(e.message);return;}
-  if(!await financeWrite(function(){return writeLedger(key,next);},'已加入收支表'))return;
+  if(!await financeWrite(async function(){
+    try{await writeLedger(key,next);}catch(error){
+      if(ITRCAuth.isDev())throw error;
+      // 寫入回覆遺失時仍沿用同一單號；只有讀回同一筆內容才確認成功。
+      var saved;try{saved=(await fbLedger.child(key).once('value')).val();}catch(_){throw error;}
+      if(saved&&['id','date','type','cat','item','amount','note','byUid','ref','claimKey'].every(function(field){return saved[field]===next[field];}))return;
+      throw error;
+    }
+  },'已加入收支表'))return;
+  pendingLedgerId='';
   $('ld_amount').value='';$('ld_cat').value='';$('ld_item').value='';
 }
 async function delLedger(id){

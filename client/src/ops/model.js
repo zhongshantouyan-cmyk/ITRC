@@ -38,6 +38,8 @@ export const ACTION_LABELS = {
   'task.comment': '追加任務留言', 'task.add-link': '新增補充文件',
   'task.deliver': '記錄任務完成', 'task.submit': '記錄任務完成', 'task.accept-delivery': '記錄任務完成', 'task.return-delivery': '改回待辦', 'task.reopen': '改回待辦',
   'people.import-preview': '預覽幹部名單', 'people.import-apply': '更新幹部對照',
+  'source.handoff-preview': '讀取講師／合作來源', 'source.handoff-apply': '帶入活動或任務',
+  'source.handoff-create': '由講師／合作來源建立紀錄', 'source.handoff-link': '連結講師／合作來源',
   'people.import-create': '新增幹部對照', 'people.import-update': '更新幹部對照',
   'post.restore-version': '以歷史內容建立新草稿',
   'post.snapshot': '保存原內容', 'post.before-update': '修改前內容', 'event.before-update': '活動異動前內容', 'post.before-restore': '回復前內容',

@@ -15,7 +15,7 @@ export function releaseManifestPlugin({ repositoryRoot, env = process.env }) {
     catch { /* A source export may have no Git metadata. Report unknown. */ }
   }
   if (!/^[0-9a-f]{40}$/i.test(revision)) revision = null;
-  const manifest = { component: 'itrc-workspace', release: 'ops-completion-20261111', revision, provenance };
+  const manifest = { component: 'itrc-workspace', release: 'ops-completion-20261214', revision, provenance };
   return {
     name: 'itrc-release-manifest',
     generateBundle() {

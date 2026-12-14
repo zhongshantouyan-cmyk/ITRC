@@ -1,40 +1,25 @@
 import { createContext, useContext, useState, useEffect } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { auth, resolveRole, googleLogin, logout as fbLogout } from '../firebase';
+import { useLocation } from 'react-router-dom';
+import { isOpsDemoPath, loadLiveAuth, observeAuthSession } from './live-auth';
 
 const AuthContext = createContext(null);
 
-export function AuthProvider({ children }) {
-    const [user, setUser] = useState(null);   // { uid, email, name, role }；role='' 代表已登入未授權
-    const [loading, setLoading] = useState(true);
+const localOnly = async () => null;
+const DEMO_AUTH = Object.freeze({ user: null, role: '', loading: false, isAdmin: false, login: localOnly, logout: localOnly });
 
-    useEffect(() => {
-        let revision = 0;
-        let active = true;
-        const unsub = onAuthStateChanged(auth, async (u) => {
-            const currentRevision = ++revision;
-            setLoading(true);
-            if (!u) {
-                setUser(null);
-                setLoading(false);
-                return;
-            }
-            let role = '';
-            try { role = u.emailVerified ? await resolveRole(u.email) : ''; } catch { /* An unavailable role source grants no access. */ }
-            if (!active || currentRevision !== revision || auth.currentUser?.uid !== u.uid) return;
-            setUser({
-                uid: u.uid,
-                email: u.email,
-                name: u.displayName || u.email,
-                role,
-            });
-            setLoading(false);
-        });
-        return () => { active = false; revision++; unsub(); };
-    }, []);
-
-    const login = () => googleLogin();
-    const logout = () => fbLogout();
+function LiveAuthProvider({ children }) {
+    const [{ user, loading }, setSession] = useState({ user: null, loading: true });
+    useEffect(() => observeAuthSession({ onState: setSession }), []);
+    const login = async () => {
+        if (isOpsDemoPath(window.location.pathname)) return null;
+        const client = await loadLiveAuth();
+        return isOpsDemoPath(window.location.pathname) ? null : client.googleLogin();
+    };
+    const logout = async () => {
+        if (isOpsDemoPath(window.location.pathname)) return null;
+        const client = await loadLiveAuth();
+        return isOpsDemoPath(window.location.pathname) ? null : client.logout();
+    };
     const role = user?.role || '';
 
     return (
@@ -42,6 +27,14 @@ export function AuthProvider({ children }) {
             {children}
         </AuthContext.Provider>
     );
+}
+
+export function AuthProvider({ children }) {
+    const { pathname } = useLocation();
+    // Unmount the live observer on entry. Returning to a live route starts a
+    // fresh role check, without signing out or exposing the prior role meanwhile.
+    if (isOpsDemoPath(pathname)) return <AuthContext.Provider value={DEMO_AUTH}>{children}</AuthContext.Provider>;
+    return <LiveAuthProvider>{children}</LiveAuthProvider>;
 }
 
 export function useAuth() {

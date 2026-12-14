@@ -10,6 +10,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
 <script src="itrc-auth.js"></script>
 <script src="itrc-cloud.js"></script>
+<script src="itrc-handoff.js"></script>
 <script src="itrc.js" defer></script>
 <style>
   :root{--navy:#0f1f3d;--navy2:#16294e;--gold:#c9a14a;--gold2:#e3c270;--ink:#1a2233;--muted:#5b6678;--line:#e4e8f0;--bg:#f5f6fa;--card:#fff;--ok:#1f9d6b;--warn:#c47f1a;--red:#c0563d}
@@ -43,6 +44,9 @@
   .out{white-space:pre-wrap;background:var(--navy);color:#eef2f9;border-radius:10px;padding:16px;font-size:13.5px;line-height:1.65;min-height:120px;font-family:"Microsoft JhengHei",sans-serif}
   .hint{font-size:12px;color:var(--muted);margin-top:6px;line-height:1.5}
   .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--ok);color:#fff;padding:10px 18px;border-radius:8px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:9}
+  .handoff-note{font-size:12px;line-height:1.7;margin:7px 0;color:#416b59;white-space:normal}
+  .handoff-note.error{color:#a8412b}.handoff-action{margin-top:6px}
+  tr.source-focus{outline:2px solid var(--gold);outline-offset:-2px}
   .toast.show{opacity:1}
   table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:6px}
   th,td{border:1px solid var(--line);padding:4px 5px;text-align:left;vertical-align:middle}
@@ -138,7 +142,8 @@
 <!-- PIPELINE -->
 <div class="wrap none" id="tab-pipe">
   <div class="card">
-    <h2><span class="dot"></span>廠商 Pipeline（存本機，可匯出貼進共編 Google Sheet）</h2>
+    <h2><span class="dot"></span>合作案件</h2>
+    <p class="hint">按「加入任務」，把這家廠商的合作內容帶到工作台，接著分工。同一筆重按會沿用原任務；以雲端儲存狀態為準。</p>
     <div class="btnrow">
       <button class="act" onclick="addVendor()">＋ 手動新增</button>
       <button class="ghost" onclick="exportTSV()"><svg class="svgic" style="width:14px;height:14px;vertical-align:-2px;margin-right:4px"><use href="#i-copy"></use></svg>複製成表格</button>
@@ -289,7 +294,10 @@ const CANDS=[
 
 /* ============ STATE ============ */
 let ROWS=[];
-function save(){return saveSponsor(pipeRef,ROWS,'itrc_pipeline');}
+const sponsorHandoffs=new Map();
+const focusedSponsor=new URLSearchParams(location.search).get('sourceId')||'';
+let sponsorFocusShown=false;
+function save(){ITRCHandoff.ensureIds(ROWS);return saveSponsor(pipeRef,ROWS,'itrc_pipeline');}
 let POOL=CANDS;
 function savePool(){return saveSponsor(candRef,POOL,'itrc_cands');}
 /* Google 登入與角色確認後才讀寫共用資料；連線失敗不自動改成本機儲存。 */
@@ -307,7 +315,7 @@ let REC=[];
 let recRef=null, recMode='local';
 let pipeRef=null, candRef=null;       // Pipeline 與候選庫也共用同一 itrc-workspace
 function normalizeRec(v){let a=Array.isArray(v)?v:(v?Object.values(v):[]);return a.filter(Boolean).map(r=>({year:r.year||'',brand:r.brand||'',items:r.items||'',note:r.note||''}));}
-function normalizePipe(v){let a=Array.isArray(v)?v:(v?Object.values(v):[]);return a.filter(Boolean);}
+function normalizePipe(v){let a=Array.isArray(v)?v:(v?Object.values(v):[]);return ITRCHandoff.hydrateIds(a.filter(Boolean),'sponsor_pipeline');}
 function normalizeCand(v){let a=Array.isArray(v)?v:(v?Object.values(v):[]);return a.filter(Boolean).map(c=>({cat:c.cat||'',items:(Array.isArray(c.items)?c.items:(c.items?Object.values(c.items):[])).filter(Boolean)}));}
 function setRecConn(t){const c=document.getElementById('recConn');if(c)c.textContent=t;}
 let sponsorCloud=null;
@@ -316,7 +324,7 @@ function initRecCloud(){
   sponsorCloud=ITRCCloud.create({status:setRecConn,
     onLocal:function(){
       recMode='local';
-      try{ROWS=JSON.parse(localStorage.getItem('itrc_pipeline')||'[]');REC=JSON.parse(localStorage.getItem('itrc_records')||'[]');POOL=JSON.parse(localStorage.getItem('itrc_cands')||'null')||CANDS;}catch(e){ROWS=[];REC=[];POOL=CANDS;}
+      try{ROWS=normalizePipe(JSON.parse(localStorage.getItem('itrc_pipeline')||'[]'));REC=JSON.parse(localStorage.getItem('itrc_records')||'[]');POOL=JSON.parse(localStorage.getItem('itrc_cands')||'null')||CANDS;}catch(e){ROWS=[];REC=[];POOL=CANDS;}
       renderRecord();renderCands();renderPipe();renderDash();fillPicker();
     },
     onUnavailable:function(){recRef=pipeRef=candRef=null;recMode='blocked';ROWS=[];REC=[];POOL=CANDS;renderRecord();renderCands();renderPipe();renderDash();fillPicker();},
@@ -365,7 +373,7 @@ function renderDash(){
     return `<div class="fbar"><div class="lab">${s}</div><div class="track"><div class="fill" style="width:${c/max*100}%"></div></div><div class="cnt">${c}</div></div>`;
   }).join('');
   document.getElementById('followList').innerHTML = need.length
-    ? need.map(r=>`<div class="cand"><b>${r.brand||'(未命名)'}</b> <span class="src">已寄 ${daysSince(r.sent)} 天</span> <button class="ghost" onclick="goTab('pipe')">前往</button></div>`).join('')
+    ? need.map(r=>`<div class="cand"><b>${esc(r.brand||'(未命名)')}</b> <span class="src">已寄 ${daysSince(r.sent)} 天</span> <button class="ghost" onclick="goTab('pipe')">前往</button></div>`).join('')
     : '<p class="hint">目前沒有逾期未追的廠商。</p>';
 }
 
@@ -411,7 +419,7 @@ function genSearch(){
 
 /* ============ PIPELINE ============ */
 const COLS=[
-  {k:'brand',t:'廠商',w:'92px'},{k:'cat',t:'品類',w:'92px'},
+  {k:'brand',t:'廠商',w:'170px'},{k:'cat',t:'品類',w:'92px'},
   {k:'stage',t:'階段',type:'sel',opts:STAGES,w:'104px'},
   {k:'email',t:'信箱',w:'130px'},{k:'items',t:'品項/數量',w:'120px'},
   {k:'sent',t:'寄信日',type:'date',w:'120px'},
@@ -419,7 +427,7 @@ const COLS=[
   {k:'photo',t:'拍照',type:'ck'},{k:'thank',t:'感謝狀',type:'ck'},{k:'report',t:'報告',type:'ck'},
   {k:'note',t:'備註/權益',w:'150px'}
 ];
-async function addVendor(d){ROWS.push(Object.assign({stage:'待寄信'},d||{}));renderPipe();renderDash();
+async function addVendor(d){ROWS.push(Object.assign({stage:'待寄信'},d||{},{id:ITRCHandoff.newId()}));renderPipe();renderDash();
   const ok=await save();if(ok&&d&&d.brand)toast('已加入 Pipeline：'+d.brand);else if(!ok)toast('Pipeline 尚未儲存，請查看登入與連線狀態');return ok;}
 function delRow(i){if(!confirm('刪除這家廠商？'))return;ROWS.splice(i,1);save();renderPipe();renderDash();}
 function upd(i,k,v){ROWS[i][k]=v;if(k==='stage'&&v==='已寄信待回'&&!ROWS[i].sent)ROWS[i].sent=today();save();
@@ -431,15 +439,36 @@ function renderPipe(){
   const f=fs.value;
   let h='<tr>'+COLS.map(c=>`<th style="${c.w?'width:'+c.w:''}">${c.t}</th>`).join('')+'<th></th></tr>';
   ROWS.forEach((r,i)=>{
-    if(f&&r.stage!==f)return;
-    h+='<tr>'+COLS.map(c=>{
+    if(f&&r.stage!==f&&r.id!==focusedSponsor)return;
+    h+=`<tr class="${r.id===focusedSponsor?'source-focus':''}" data-source-id="${esc(r.id||'')}">`+COLS.map(c=>{
       if(c.type==='ck')return `<td class="ck"><input type="checkbox" ${r[c.k]?'checked':''} onchange="upd(${i},'${c.k}',this.checked)"></td>`;
       if(c.type==='sel')return `<td><select onchange="upd(${i},'${c.k}',this.value)" style="background:${stageColor(r[c.k])}">`+c.opts.map(o=>`<option ${r[c.k]===o?'selected':''}>${o}</option>`).join('')+`</select></td>`;
-      if(c.type==='date')return `<td><input type="date" value="${r[c.k]||''}" onchange="upd(${i},'${c.k}',this.value)"></td>`;
-      return `<td><input value="${esc(r[c.k]||'')}" oninput="upd(${i},'${c.k}',this.value)"></td>`;
+      if(c.type==='date')return `<td><input type="date" value="${esc(r[c.k]||'')}" onchange="upd(${i},'${c.k}',this.value)"></td>`;
+      return `<td><input value="${esc(r[c.k]||'')}" oninput="upd(${i},'${c.k}',this.value)">${c.k==='brand'?sponsorHandoffControls(r,i):''}</td>`;
     }).join('')+`<td class="ck"><button class="ghost" style="padding:3px 7px" onclick="delRow(${i})">✕</button></td></tr>`;
   });
   document.getElementById('tbl').innerHTML=h;
+  if(focusedSponsor&&!sponsorFocusShown){const node=[...document.querySelectorAll('[data-source-id]')].find(el=>el.dataset.sourceId===focusedSponsor);if(node&&!document.getElementById('tab-pipe').classList.contains('none')){sponsorFocusShown=true;node.scrollIntoView({block:'center'});}}
+}
+function sponsorHandoffControls(row,index){
+  const handoff=sponsorHandoffs.get(row.id);
+  let text='';
+  if(handoff?.pending)text='<p class="handoff-note" role="status">正在儲存案件並加入任務…</p>';
+  else if(handoff?.error)text=`<p class="handoff-note error" role="alert">${esc(handoff.error)} <a href="/ops?tool=sponsors" target="_top">回到工作台</a></p>`;
+  else if(handoff?.result){const result=handoff.result;text=`<p class="handoff-note" role="status">${result.record?.status==='cancelled'?'原任務已取消，保留原紀錄。':result.alreadyLinked?'已加入，沿用原任務。':'已加入任務。'} <a href="${esc(ITRCHandoff.resultHref(result))}" target="_top">查看任務 →</a>${(result.warnings||[]).map(warning=>'<br>'+esc(warning)).join('')}</p>`;}
+  return `<div class="handoff-action"><button type="button" class="ghost" onclick="handoffSponsor(${index})" ${handoff?.pending?'disabled':''}>${handoff?.pending?'帶入中…':'加入任務'}</button>${text}</div>`;
+}
+async function handoffSponsor(index){
+  const row=ROWS[index];if(!row)return;
+  ITRCHandoff.ensureIds(ROWS);const sourceId=row.id;
+  if(sponsorHandoffs.get(sourceId)?.pending)return;
+  sponsorHandoffs.set(sourceId,{pending:true});renderPipe();
+  try{
+    if(!String(row.brand||'').trim())throw new Error('先填廠商名稱，再加入任務。');
+    const result=await ITRCHandoff.sendSavedSource({cloud:sponsorCloud,save:()=>save(),payload:{sourceKind:'sponsor_pipeline',sourceId,targetKind:'task'}});
+    sponsorHandoffs.set(sourceId,{result});
+  }catch(error){sponsorHandoffs.set(sourceId,{error:error.message||'暫時無法加入任務，請稍後重試。'});}
+  renderPipe();
 }
 function exportTSV(){
   if(!ROWS.length){toast('沒有資料');return;}
@@ -487,6 +516,7 @@ function toast(m){const t=document.getElementById('toast');t.textContent=m;t.cla
 
 /* ============ INIT ============ */
 loadSender();renderCands();renderPipe();fillPicker();genMail();genReport();genSearch();renderDash();initRecCloud();
+if(focusedSponsor){goTab('pipe');renderPipe();}
 </script>
 </body>
 </html>

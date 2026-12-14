@@ -15,6 +15,7 @@ const club = { uid: 'fictional-club', name: '測試社團', email: 'club@example
 const input = { members: [applicant.email, chair.email, treasurer.email, club.email], superAdmins: [club.email], financeApprovers: [chair.email], ledgerWriters: [treasurer.email] };
 const rules = buildFinanceRules(input);
 const fields = { amount: 300, date: '2026-10-26', cat: '測試', item: '隔離測試資料', note: '', payMethod: 'cash', account: '', receipt: '' };
+const receipt = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
 const claim = () => finance.claim(fields, applicant, 'fictional-claim', now);
 const clone = value => JSON.parse(JSON.stringify(value));
 const auth = person => ({ uid: person.uid, token: { email: person.email, email_verified: true } });
@@ -30,7 +31,7 @@ class Snapshot {
 }
 function predicate(expression, old, next, pathname, person, query = {}) {
   if (typeof expression === 'boolean') return expression;
-  expression = expression.replace(/(\$claim|\$entry)\.matches\((\/[^\n]+?\/)\)/g, '$2.test($1)');
+  expression = expression.replace(/(\$claim|\$entry|newData\.child\('[^']+'\)\.val\(\))\.matches\((\/(?:\\.|[^/\\\n])+\/)\)/g, '$2.test($1)');
   const at = pathname.split('/'), key = at.at(-1);
   try { return new Function('auth','root','data','newData','query','$claim','$entry', `return (${expression});`)(person, new Snapshot(old), new Snapshot(old, at), new Snapshot(next, at), query, key, key) === true; }
   catch { return false; }
@@ -54,6 +55,23 @@ test('review forbids self-approval, requires rejection reason, and preserves the
   assert.throws(() => finance.review(row, chair, false, '', now), /原因/);
   assert.equal(finance.review(row, chair, true, '', now).approverUid, chair.uid);
   assert.equal(row.status, 'submitted');
+});
+test('receipt content must match a supported raster format; external references and malformed base64 are refused', () => {
+  assert.equal(finance.claim({ ...fields, receipt }, applicant, 'with-receipt', now).receipt, receipt);
+  for (const invalid of ['https://receipts.example.invalid/private.png', 'data:image/svg+xml;base64,PHN2Zy8+', 'data:image/png;base64,SGVsbG8=', 'data:image/gif;base64,R0lGO===']) {
+    assert.throws(() => finance.receiptData(invalid), /收據/);
+  }
+  assert.throws(() => finance.receiptData('data:image/png;base64,' + 'A'.repeat(2500000)), /太大/);
+});
+test('resubmission creates one deterministic linked claim and retains the complete rejection evidence', () => {
+  const rejected = { ...finance.review(claim(), chair, false, '請補收據', now), _key: '0' }, snapshot = clone(rejected);
+  const replacement = finance.resubmit(rejected, { ...fields, amount: 310, receipt }, applicant, now);
+  assert.equal(replacement.id, 'resub_0'); assert.equal(replacement.resubmissionOf, '0');
+  assert.equal(replacement.status, 'submitted'); assert.equal(replacement.approverUid, ''); assert.equal(replacement.receipt, receipt);
+  assert.equal(finance.resubmit(rejected, fields, applicant, now).id, replacement.id);
+  assert.deepEqual(rejected, snapshot);
+  assert.throws(() => finance.resubmit(rejected, fields, chair, now), /自己/);
+  assert.throws(() => finance.resubmit(claim(), fields, applicant, now), /已退回/);
 });
 test('atomic posting retains legacy numeric keys, uses deterministic ledger key, and cannot duplicate a claim', () => {
   const row = { ...finance.review(claim(), chair, true, '', now), _key: '0' };
@@ -102,6 +120,39 @@ test('data rules enforce reviewer identity, disallow self-review, and forbid cha
   const self = base(finance.claim(fields, club, 'fictional-claim', now)), attempt = clone(self);
   Object.assign(attempt.finance.reimbursements['fictional-claim'], { status: 'approved', approver: club.name, approverUid: club.uid, approvedAt: now });
   assert.equal(allowed('reimbursements', self, attempt, 'fictional-claim', club), false);
+});
+test('data rules enforce receipt references on new claims without rewriting legacy receipt evidence', () => {
+  const old = { finance: { reimbursements: {} } }, next = base(finance.claim({ ...fields, receipt }, applicant, 'fictional-claim', now));
+  assert.ok(allowed('reimbursements', old, next, 'fictional-claim', applicant));
+  for (const invalid of ['https://receipts.example.invalid/a.png', 'data:image/svg+xml;base64,PHN2Zy8+']) {
+    next.finance.reimbursements['fictional-claim'].receipt = invalid;
+    assert.equal(allowed('reimbursements', old, next, 'fictional-claim', applicant), false);
+  }
+  const legacy = { ...claim(), receipt: 'https://receipts.example.invalid/historic.png' };
+  delete legacy.resubmissionOf;
+  assert.ok(allowed('reimbursements', base(legacy), base(finance.review(legacy, chair, true, '', now)), 'fictional-claim', chair));
+});
+test('data rules bind a replacement to its owner and rejected original, prevent branching, and freeze the link during review', () => {
+  const rejected = finance.review(claim(), chair, false, '請補收據', now), old = base(rejected);
+  const replacement = finance.resubmit(rejected, { ...fields, receipt }, applicant, now), next = clone(old);
+  next.finance.reimbursements[replacement.id] = replacement;
+  assert.ok(allowed('reimbursements', old, next, replacement.id, applicant));
+  assert.equal(allowed('reimbursements', old, next, replacement.id, chair), false);
+  assert.equal(allowed('reimbursements', next, next, replacement.id, applicant), false);
+  const submittedOriginal = base();
+  assert.equal(allowed('reimbursements', submittedOriginal, next, replacement.id, applicant), false);
+  const foreignOriginal = base({ ...rejected, byUid: chair.uid });
+  assert.equal(allowed('reimbursements', foreignOriginal, next, replacement.id, applicant), false);
+  const noOriginal = { finance: { reimbursements: {} } };
+  assert.equal(allowed('reimbursements', noOriginal, next, replacement.id, applicant), false);
+  const forged = clone(next); forged.finance.reimbursements[replacement.id].resubmissionOf = '';
+  assert.equal(allowed('reimbursements', old, forged, replacement.id, applicant), false);
+  const fork = clone(next); fork.finance.reimbursements['another-key'] = { ...replacement, id: 'another-key' };
+  assert.equal(allowed('reimbursements', old, fork, 'another-key', applicant), false);
+  const reviewed = clone(next); reviewed.finance.reimbursements[replacement.id] = finance.review(replacement, chair, true, '', now);
+  assert.ok(allowed('reimbursements', next, reviewed, replacement.id, chair));
+  reviewed.finance.reimbursements[replacement.id].resubmissionOf = 'unrelated';
+  assert.equal(allowed('reimbursements', next, reviewed, replacement.id, chair), false);
 });
 test('data rules require both halves of an atomic posting, preserve historical entries, and reject replay', () => {
   const reviewed = finance.review(claim(), chair, true, '', now), old = base(reviewed);
@@ -165,7 +216,7 @@ function inlinePage(filename, extra = {}) {
     return nodes.get(id);
   } };
   const messages = [], alerts = [], storage = new Map();
-  const context = { window: { addEventListener() {}, itrcToast: text => messages.push(text) }, document: doc,
+  const context = { window: { addEventListener() {}, itrcToast: text => messages.push(text) }, document: doc, itrcToast: text => messages.push(text),
     ITRCAuth: { user: { ...applicant, role: 'officer' }, init() {}, can: () => true, isDev: () => false, ROLE_LABEL: {} },
     ITRCFinance: finance, ITRCRoster: roster, alert: text => alerts.push(text), confirm: () => true, prompt: () => '測試',
     localStorage: { getItem: key => storage.get(key), setItem: (key,value) => storage.set(key,value) },
@@ -185,6 +236,88 @@ test('financial UI never reports success before acknowledgement and preserves th
   assert.equal(attempts, 1); assert.equal(f.messages.length, 0); assert.equal(c.REIMB.length, 0);
   settle(new Error('PERMISSION_DENIED')); await pending;
   assert.equal(f.doc.getElementById('ap_item').value, '測試用途'); assert.equal(f.messages.length, 0); assert.match(f.alerts.at(-1), /尚未儲存/);
+});
+test('receipt selection blocks early submission, waits for image decoding, and ignores obsolete reads after replacement or sign-out', async () => {
+  const readers = [], images = [];
+  class Reader { constructor() { readers.push(this); this.readyState = 0; } readAsDataURL() { this.readyState = 1; } abort() { this.readyState = 2; this.onabort?.(); } }
+  class Picture { constructor() { images.push(this); } }
+  const f = inlinePage('ITRC財務站.html', { FileReader: Reader, Image: Picture }), c = f.context;
+  Object.assign(c, { financeConnected: true, financeLoaded: { ledger: true, reimb: true } });
+  let writes = 0;
+  c.fbReimb = { push: () => ({ key: 'fixture-receipt' }), child: () => ({ set: async () => { writes++; } }) };
+  for (const [id,value] of Object.entries({ ap_amount: '300', ap_item: '附收據申請', ap_date: '2026-12-14', ap_pay: 'cash' })) f.doc.getElementById(id).value = value;
+  c.selectReceipt({ name: 'first.gif', type: 'image/gif', size: 40 });
+  await c.submitReimb(); assert.equal(writes, 0); assert.match(f.alerts.at(-1), /仍在讀取/);
+  c.selectReceipt({ name: 'second.gif', type: 'image/gif', size: 40 });
+  readers[0].result = receipt; readers[0].onload(); assert.equal(images.length, 0);
+  readers[1].result = receipt; readers[1].onload();
+  await c.submitReimb(); assert.equal(writes, 0);
+  images[0].onload(); assert.equal(c.pendingReceipt, receipt); assert.equal(c.receiptReading, false);
+  assert.match(f.doc.getElementById('ap_fileinfo').textContent, /second.gif/);
+  c.selectReceipt({ name: 'late.gif', type: 'image/gif', size: 40 });
+  readers[2].result = receipt; readers[2].onload();
+  c.stopFinance(); images[1].onload();
+  assert.equal(c.pendingReceipt, ''); assert.equal(c.receiptReading, false);
+});
+test('invalid or unreadable receipts require replacement or explicit removal and cannot become a silently empty submission', async () => {
+  const readers = [], images = [];
+  class Reader { constructor() { readers.push(this); } readAsDataURL() {} }
+  class Picture { constructor() { images.push(this); } }
+  const f = inlinePage('ITRC財務站.html', { FileReader: Reader, Image: Picture }), c = f.context;
+  c.selectReceipt({ name: 'malicious.svg', type: 'image/svg+xml', size: 40 });
+  assert.match(c.receiptError, /僅支援/); assert.equal(readers.length, 0);
+  await c.submitReimb(); assert.match(f.alerts.at(-1), /尚未準備完成/);
+  c.selectReceipt({ name: 'broken.gif', type: 'image/gif', size: 40 });
+  readers[0].result = receipt; readers[0].onload(); images[0].onerror();
+  assert.match(c.receiptError, /不是可開啟/); assert.equal(c.pendingReceipt, '');
+  c.removeReceipt(); assert.equal(c.receiptError, ''); assert.equal(c.receiptReading, false);
+});
+test('resubmission UI keeps the rejected record, loads the correction form, and persists a separate linked request', async () => {
+  const f = inlinePage('ITRC財務站.html'), c = f.context;
+  const rejected = { ...finance.review(claim(), chair, false, '請補收據', now), _key: 'legacy-key' };
+  c.REIMB = [rejected]; Object.assign(c, { financeConnected: true, financeLoaded: { ledger: true, reimb: true } });
+  let saved;
+  c.fbReimb = { child: key => ({ set: async row => { saved = { key, row }; } }) };
+  c.startResubmission(rejected.id); assert.equal(c.resubmitSourceKey, 'legacy-key'); assert.equal(c.pendingClaimId, 'resub_legacy-key');
+  assert.equal(f.doc.getElementById('ap_item').value, rejected.item); assert.match(f.doc.getElementById('ap_resubmitinfo').textContent, /請補收據/);
+  c.pendingReceipt = receipt; f.doc.getElementById('ap_note').value = '已補齊收據';
+  await c.submitReimb();
+  assert.equal(saved.key, 'resub_legacy-key'); assert.equal(saved.row.resubmissionOf, 'legacy-key'); assert.equal(saved.row.receipt, receipt);
+  assert.equal(rejected.status, 'rejected'); assert.equal(rejected.receipt, ''); assert.equal(rejected.rejectReason, '請補收據');
+  assert.equal(c.resubmitSourceKey, ''); assert.match(f.messages.at(-1), /原退回紀錄/);
+  c.REIMB.push({ ...saved.row, _key: saved.key }); c.startResubmission(rejected.id);
+  assert.match(f.alerts.at(-1), /已經補件重送/); assert.equal(c.pendingClaimId, '');
+});
+test('local workflow reload preserves original keys and attachments and cannot post the same replacement twice', async () => {
+  const f = inlinePage('ITRC財務站.html'), c = f.context;
+  c.ITRCAuth.isDev = () => true; c.ITRCAuth.user = { ...treasurer, role: 'treasurer' };
+  const rejected = { ...finance.review(claim(), chair, false, '請補件', now), _key: 'legacy-key' };
+  const replacement = finance.review(finance.resubmit(rejected, { ...fields, receipt }, applicant, now), chair, true, '', now);
+  c.REIMB = [rejected, { ...replacement, _key: replacement.id }]; c.LEDGER = [];
+  c.saveLocalFinance(); c.REIMB = []; c.initData();
+  assert.equal(c.REIMB[0]._key, 'legacy-key'); assert.equal(c.REIMB[1]._key, replacement.id); assert.equal(c.REIMB[1].receipt, receipt);
+  await c.postToLedger(replacement.id); c.initData();
+  assert.equal(c.LEDGER.length, 1); assert.equal(c.LEDGER[0]._key, 'reimb_' + replacement.id);
+  assert.equal(c.REIMB[1].ledgerKey, c.LEDGER[0]._key); assert.equal(c.REIMB[0].status, 'rejected');
+  await c.postToLedger(replacement.id); assert.equal(c.LEDGER.length, 1); assert.match(f.alerts.at(-1), /不在待入帳/);
+});
+test('manual ledger retry keeps one key and confirms a lost acknowledgement by reading the matching record', async () => {
+  const f = inlinePage('ITRC財務站.html'), c = f.context;
+  Object.assign(c, { financeConnected: true, financeLoaded: { ledger: true, reimb: true } });
+  c.ITRCAuth.user = { ...treasurer, role: 'treasurer' };
+  const saved = new Map(); let pushes = 0, reads = 0;
+  c.fbLedger = {
+    push: () => ({ key: 'manual-' + (++pushes) }),
+    child: key => ({
+      set: async row => { if(saved.has(key))throw new Error('PERMISSION_DENIED'); saved.set(key, row); throw new Error('ACK_LOST'); },
+      once: async () => { if(++reads === 1)throw new Error('READ_UNAVAILABLE'); return { val: () => saved.get(key) }; },
+    }),
+  };
+  for (const [id,value] of Object.entries({ ld_amount: '500', ld_item: '隔離手動收支', ld_cat: '測試', ld_type: 'in', ld_date: '2026-12-14' })) f.doc.getElementById(id).value = value;
+  await c.addLedger(); assert.equal(f.messages.length, 0); assert.equal(c.pendingLedgerId, 'manual-1');
+  assert.equal(f.doc.getElementById('ld_item').value, '隔離手動收支');
+  await c.addLedger(); assert.equal(saved.size, 1); assert.equal(pushes, 1);
+  assert.equal(f.messages.length, 1); assert.equal(c.pendingLedgerId, ''); assert.equal(f.doc.getElementById('ld_item').value, '');
 });
 test('revoked finance reads clear sensitive in-memory records and cannot be restored by late events', () => {
   const { context: c } = inlinePage('ITRC財務站.html');

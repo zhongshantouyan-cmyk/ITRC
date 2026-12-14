@@ -29,7 +29,7 @@ function buildFinanceRules(input) {
 function buildFinanceRuleExpressions({ member, review, treasury }) {
   const eq = name => `newData.child('${name}').val() === data.child('${name}').val()`;
   const same = fields => fields.map(eq).join(' && ');
-  const applicationFields = ['id','created','date','byUid','byName','byEmail','amount','cat','item','note','payMethod','account','receipt'];
+  const applicationFields = ['id','created','date','byUid','byName','byEmail','amount','cat','item','note','payMethod','account','receipt','resubmissionOf'];
   const reviewFields = ['approver','approverUid','approvedAt','rejectReason'];
   const postingFields = ['postedAt','postedByUid','ledgerKey'];
   const ledgerFields = ['id','date','type','cat','item','amount','note','by','byUid','createdAt','ref','claimKey'];
@@ -37,6 +37,14 @@ function buildFinanceRuleExpressions({ member, review, treasury }) {
   const futureLedger = "newData.parent().parent().child('ledger').child('reimb_' + $claim)";
   const oldClaim = "root.child('finance').child('reimbursements').child(newData.child('claimKey').val())";
   const futureClaim = "newData.parent().parent().child('reimbursements').child(newData.child('claimKey').val())";
+  const sourceClaim = "root.child('finance').child('reimbursements').child(newData.child('resubmissionOf').val())";
+  // A rejected record remains immutable. Its applicant may create exactly one
+  // linked replacement; the deterministic key also blocks concurrent retries.
+  const resubmission = [
+    "newData.child('resubmissionOf').isString() && newData.child('resubmissionOf').val().matches(/^[A-Za-z0-9_-]+$/)",
+    "$claim === 'resub_' + newData.child('resubmissionOf').val()",
+    `${sourceClaim}.child('status').val() === 'rejected'`, `${sourceClaim}.child('byUid').val() === auth.uid`,
+  ].join(' && ');
   const createClaim = [
     '!data.exists()', "$claim.matches(/^[A-Za-z0-9_-]+$/)", "newData.child('id').val() === $claim", "newData.child('byUid').val() === auth.uid",
     "newData.child('byEmail').val() === auth.token.email.toLowerCase()", "newData.child('status').val() === 'submitted'",
@@ -46,7 +54,8 @@ function buildFinanceRuleExpressions({ member, review, treasury }) {
     "newData.child('date').isString() && newData.child('date').val().length === 10",
     "newData.child('cat').isString() && newData.child('cat').val().length <= 200",
     "newData.child('note').isString() && newData.child('note').val().length <= 2000",
-    "newData.child('receipt').isString() && newData.child('receipt').val().length <= 2500000",
+    "newData.child('receipt').isString() && newData.child('receipt').val().length <= 2500000 && (newData.child('receipt').val() === '' || newData.child('receipt').val().matches(/^data:image\\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+\\/]+={0,2}$/))",
+    `(((!newData.child('resubmissionOf').exists() || newData.child('resubmissionOf').val() === '') && !$claim.matches(/^resub_/)) || (${resubmission}))`,
     "((newData.child('payMethod').val() === 'cash' && newData.child('account').val() === '') || (newData.child('payMethod').val() === 'transfer' && newData.child('account').isString() && newData.child('account').val().length > 0 && newData.child('account').val().length <= 500))",
   ].join(' && ');
   const reviewClaim = [
