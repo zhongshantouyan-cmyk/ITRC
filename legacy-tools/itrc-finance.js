@@ -14,6 +14,21 @@
   function actor(user) { if (!user || !str(user.uid) || !str(user.name)) fail('請先登入已授權的帳號。'); return user; }
   function clean(row) { var out = {}; Object.keys(row || {}).forEach(function (k) { if (k !== '_key') out[k] = row[k]; }); return out; }
   function rows(value) { return Object.keys(value || {}).filter(function (k) { return value[k] && typeof value[k] === 'object'; }).map(function (k) { return Object.assign({}, value[k], { _key: k }); }); }
+  function receiptData(value) {
+    var receipt = str(value);
+    if (!receipt) return '';
+    if (receipt.length > 2500000) fail('收據圖片太大，請先壓縮。');
+    var match = receipt.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/);
+    if (!match || match[2].length % 4 !== 0) fail('收據必須是 PNG、JPEG、WebP 或 GIF 圖片。');
+    var header;
+    try { header = atob(match[2].slice(0, 32)); } catch (_) { fail('收據圖片內容無法讀取，請重新選擇圖片。'); }
+    var valid = (match[1] === 'png' && header.slice(0,8) === '\x89PNG\r\n\x1a\n')
+      || ((match[1] === 'jpeg' || match[1] === 'jpg') && header.slice(0,3) === '\xff\xd8\xff')
+      || (match[1] === 'gif' && /^GIF8[79]a/.test(header))
+      || (match[1] === 'webp' && header.slice(0,4) === 'RIFF' && header.slice(8,12) === 'WEBP');
+    if (!valid) fail('收據檔案內容與圖片格式不符，請重新選擇圖片。');
+    return receipt;
+  }
   function claim(fields, user, id, now) {
     user = actor(user); id = key(id);
     var item = str(fields.item), pay = str(fields.payMethod), account = str(fields.account);
@@ -21,13 +36,25 @@
     if (pay !== 'cash' && pay !== 'transfer') fail('請選擇付款方式。');
     if (pay === 'transfer' && !account) fail('匯款需填收款帳戶，或改選現金。');
     if (account.length > 500 || str(fields.cat).length > 200 || str(fields.note).length > 2000) fail('內容過長：收款帳戶限 500 字、類別限 200 字、備註限 2,000 字。');
-    var receipt = str(fields.receipt);
-    if (receipt && !/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(receipt)) fail('收據必須是 PNG、JPEG、WebP 或 GIF 圖片。');
-    if (receipt.length > 2500000) fail('收據圖片太大，請先壓縮。');
+    var receipt = receiptData(fields.receipt);
     return { id: id, created: now, date: date(fields.date), byUid: user.uid, byName: user.name,
       byEmail: str(user.email).toLowerCase(), amount: amount(fields.amount), cat: str(fields.cat), item: item,
       note: str(fields.note), payMethod: pay, account: pay === 'transfer' ? account : '', receipt: receipt,
-      status: 'submitted', approver: '', approverUid: '', approvedAt: '', rejectReason: '', postedAt: '', postedByUid: '', ledgerKey: '' };
+      resubmissionOf: '', status: 'submitted', approver: '', approverUid: '', approvedAt: '', rejectReason: '', postedAt: '', postedByUid: '', ledgerKey: '' };
+  }
+  function resubmissionKey(row) {
+    if (!row) fail('找不到原核銷申請，請重新載入。');
+    var id = 'resub_' + key(row._key || row.id);
+    if (id.length > 768) fail('補件單號過長，請聯絡財務長協助處理。');
+    return id;
+  }
+  function resubmit(row, fields, user, now) {
+    user = actor(user);
+    if (!row || row.status !== 'rejected') fail('只有已退回的申請可以補件重送。');
+    if (row.byUid !== user.uid) fail('只能補件重送自己的核銷申請。');
+    var next = claim(fields, user, resubmissionKey(row), now);
+    next.resubmissionOf = key(row._key || row.id);
+    return next;
   }
   function review(row, user, approve, reason, now) {
     user = actor(user);
@@ -66,5 +93,5 @@
     return Object.assign(clean(row), { voidedAt: now, voidedByUid: user.uid, voidedBy: user.name, voidReason: str(reason) });
   }
   function totals(ledger) { return (ledger || []).reduce(function (out, row) { if (!row.voidedAt) out[row.type === 'in' ? 'income' : 'expense'] += Number(row.amount) || 0; return out; }, { income: 0, expense: 0 }); }
-  return { key: key, clean: clean, rows: rows, claim: claim, review: review, posting: posting, manual: manual, voidEntry: voidEntry, totals: totals };
+  return { key: key, clean: clean, rows: rows, receiptData: receiptData, claim: claim, resubmissionKey: resubmissionKey, resubmit: resubmit, review: review, posting: posting, manual: manual, voidEntry: voidEntry, totals: totals };
 });

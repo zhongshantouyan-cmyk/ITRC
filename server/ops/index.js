@@ -5,9 +5,9 @@ const { createOpsAuth } = require('./auth');
 const { createOpsService } = require('./service');
 const { OpsError } = require('./errors');
 
-function createOpsRouter({db = require('../db'),firebase,providers,env = process.env,now} = {}) {
+function createOpsRouter({db = require('../db'),firebase,providers,readRTDB,env = process.env,now} = {}) {
   const router = express.Router();
-  const service = createOpsService({db,providers,env,now});
+  const service = createOpsService({db,providers,readRTDB,env,now});
   router.use((req,res,next) => { res.set('Cache-Control','no-store'); next(); });
   router.use(createOpsAuth({firebase,env}));
   router.get('/bootstrap',async (req,res,next) => {

@@ -3,6 +3,7 @@ import { opsApi as api } from '../api';
 import { isAdviser, parseImportText, TASK_STATES } from './model';
 import { PERSON_STATES, isInactivePerson, ownerLabel, personById } from './people';
 import { ActionButton, Badge, ExternalLink, Panel, humanError } from './ui';
+import { INTEGRATION_GUIDES, integrationReadiness } from './integration-readiness';
 function downloadTemplate(kind) {
   const samples = {
     events: '標題,講者,日期,時間,地點,對象,費用,報名連結,宣傳重點,負責人信箱,來源網址,來源版本,來源鍵\r\n示範交流工作坊,示範講者,2026-11-30,18:30,示範教室,同學,免費,https://example.org/register,請替換為正式活動重點,,,草稿 v1,event-example-01\r\n',
@@ -190,15 +191,23 @@ function SheetsCredentialCard({ actor, demo }) {
 
 function Settings({ data, demo, busy, run, execute }) {
   const integrations = data.settings.integrations || {};
-  const descriptions = { drafting: ['文案草稿', '活動資料、宣傳重點與合作要求 → 貼文與輪播文字。'], canva: ['Canva 分層設計', '文案確認後產生可編輯設計，再由行銷微調。'], sheets: ['Google 試算表', '保留原始來源；先預覽資料，再匯入工作流程。'] };
-  return <><div className="ops-section-heading"><div><h2>系統連線與資料入口</h2><p className="ops-muted">連線狀態由伺服器回報；缺少設定的工作會停在待處理清單。</p></div></div><div className="ops-integration-grid">{Object.entries(descriptions).map(([key, [title, description]]) => {
-    const item = integrations[key] || {}; const configured = item.configured === true || item.status === 'configured';
-    return <article className="ops-integration" key={key}><div className="ops-item-line"><h3>{title}</h3><span className={`ops-badge ${configured ? 'ops-badge-blue' : 'ops-badge-amber'}`}>{data.settings.mode === 'demo' ? '展示模式' : configured ? '設定已提供' : '等待設定'}</span></div><p>{description}</p><p className="ops-note">{item.message || (configured ? '實際執行結果會記錄在工作清單。' : key === 'drafting' ? '可先整理基本草稿，或用你已連接的 AI 協助寫文案。' : '尚未具備完整連線設定。')}</p>{Array.isArray(item.missing) && item.missing.length > 0 && <details><summary>需要完成的設定</summary><ul>{item.missing.map(name => <li key={name}><code>{name}</code></li>)}</ul></details>}{key === 'sheets' && isAdviser(data.actor) && <SheetsCredentialCard actor={data.actor} demo={demo || data.settings.mode === 'demo'} />}</article>;
+  const demoMode = demo || data.settings.mode === 'demo';
+  return <><div className="ops-section-heading"><div><h2>系統連線與資料入口</h2><p className="ops-muted">先使用現有流程；帳號就緒後完成連線設定，即可沿用相同活動、文案與任務。</p></div></div><div className="ops-integration-grid">{INTEGRATION_GUIDES.map(({ key, title, description, available, steps }) => {
+    const item = integrations[key] || {};
+    const readiness = integrationReadiness(key, item, demoMode);
+    return <article className="ops-integration" key={key}>
+      <div className="ops-item-line"><h3>{title}</h3><span className={`ops-badge ops-badge-${readiness.tone}`}>{readiness.label}</span></div>
+      <p>{description}</p><p className="ops-note">{readiness.message}</p>
+      <p className="ops-integration-available">{available}</p>
+      {isAdviser(data.actor) && <details className="ops-activation-guide"><summary>帳號就緒後如何啟用</summary><ol>{steps.map(step => <li key={step}>{step}</li>)}</ol><p>設定已提供不代表連線已驗證；實際結果會留在工作紀錄或匯入結果。</p></details>}
+      {Array.isArray(item.missing) && item.missing.length > 0 && <details><summary>管理者設定項目</summary><ul>{item.missing.map(name => <li key={name}><code>{name}</code></li>)}</ul></details>}
+      {key === 'sheets' && isAdviser(data.actor) && <SheetsCredentialCard actor={data.actor} demo={demoMode} />}
+    </article>;
   })}</div>
     <Panel title="自動工作佇列" kicker="BACKGROUND JOBS" action={<ActionButton tone="quiet small" busy={busy} reason={!isAdviser(data.actor) ? '由顧問處理工作' : ''} onClick={() => run('jobs.run', null, { limit: 3 })}>處理待辦工作</ActionButton>}>
       <p className="ops-note">{data.settings.githubSchedulerConfigured ? '正式環境已設定每 15 分鐘檢查已排入的工作。實際觸發可能延遲；缺少服務設定的項目會停止，排程不代替任何人工核准。' : '可由管理者處理已排入的工作；背景排程狀態依正式環境設定。'}</p>
       {data.jobs.length ? <div className="ops-jobs-table">{data.jobs.map(job => <div className="ops-job-card" key={job.id}><div><div className="ops-item-line"><strong>{data.posts.find(p => p.id === job.postId)?.title || '自動工作'}</strong><Badge value={job.status} type="job" /></div><p className="ops-muted">{job.type === 'canva' ? (job.result?.manual ? '人工登錄 Canva 連結' : job.generationMode === 'editable_import' ? 'Canva 可編輯匯入' : 'Canva Autofill 套版') : job.type} · 文案 v{job.copyVersion} · 已嘗試 {job.attempts || 0} 次</p>{job.lastError && <p className="ops-job-error">{job.lastError}</p>}{job.status === 'needs_reconciliation' && <p className="ops-note">先到 Canva 核對是否已產生設計；若已有成果，回到該則宣傳登錄連結。避免直接重試造成重複。</p>}</div>{['failed', 'blocked_configuration'].includes(job.status) && <ActionButton tone="quiet small" busy={busy} reason={!isAdviser(data.actor) ? '由顧問重新排程' : ''} onClick={() => run('job.retry', job)}>重新排程</ActionButton>}</div>)}</div> : <p className="ops-note">產生文案或核准設計需求後，工作會顯示在這裡。</p>}
-    </Panel><CanvaConnection data={data} demo={demo} /><ImportPanel data={data} busy={busy} execute={execute} />
+    </Panel><CanvaConnection data={data} demo={demoMode} /><ImportPanel data={data} busy={busy} execute={execute} />
   </>;
 }
 

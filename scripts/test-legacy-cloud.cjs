@@ -42,7 +42,8 @@ function fixture(options = {}) {
   const auth = { mode: 'prod', db, init(opts) { this.callback = opts.onChange; },
     signIn() { return Promise.resolve(null); }, signOut() { this.emit(null); return Promise.resolve(); },
     isDev() { return options.dev || false; }, emit(user) { this.callback(user); } };
-  const win = { ITRCAuth: auth, document: doc, location: { hostname: options.local ? 'localhost' : 'tools.example.invalid', protocol: 'https:' } };
+  const hostname = options.local ? 'localhost' : 'tools.example.invalid';
+  const win = { ITRCAuth: auth, document: doc, location: { hostname, protocol: 'https:', origin: `https://${hostname}`, search: '' } };
   let reference, unavailable = 0, local = 0;
   const api = cloud.create({ status: message => messages.push(message),
     onUnavailable() { unavailable++; }, onLocal() { local++; },
@@ -154,12 +155,13 @@ for (const [filename, expectedPaths] of pages) {
     const f = fixture();
     // This fixture's first cloud instance is not used by the page.
     const storage = { getItem: () => '{malformed-cache', setItem() {} };
-    const context = { window: f.win, document: f.doc, localStorage: storage,
+    const context = { window: f.win, document: f.doc, location: f.win.location, localStorage: storage, URLSearchParams,
       navigator: { clipboard: { writeText: () => Promise.resolve() } },
       setTimeout: () => 0, clearTimeout() {}, alert() {}, confirm: () => false,
       Option: function () {}, Blob: function () {}, URL: { createObjectURL: () => 'blob:fictional' },
       ITRCCloud: { create: options => cloud.create(options, { window: f.win, auth: f.auth, document: f.doc }) },
     };
+    if (html.includes('src="itrc-handoff.js"')) vm.runInNewContext(fs.readFileSync(path.join(root, 'itrc-handoff.js'), 'utf8'), context, { filename: 'itrc-handoff.js' });
     const inline = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]).filter(s => s.trim());
     for (const script of inline) vm.runInNewContext(script, context, { filename });
     assert.deepEqual(f.created, []);

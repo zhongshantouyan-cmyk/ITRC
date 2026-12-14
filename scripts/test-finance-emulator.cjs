@@ -13,6 +13,7 @@ const club = { uid: 'fictional-club', name: '測試社團', email: 'club@example
 const otherApplicant = { uid: 'fictional-other-applicant', name: '測試另一位幹部', email: 'other-officer@example.invalid' };
 const outsider = { uid: 'fictional-outsider', name: '測試外部人員', email: 'outsider@example.invalid' };
 const fields = { amount: 300, date: '2026-10-26', cat: '測試', item: '虛構核銷', note: '', payMethod: 'cash', account: '', receipt: '' };
+const receipt = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
 let count = 0;
 function token(user) {
   const iat = Math.floor(Date.now() / 1000);
@@ -25,7 +26,7 @@ async function request(method, path, value, user, parameters = {}) {
   for (const [key,value] of Object.entries(parameters)) url.searchParams.set(key, value);
   const headers = { 'content-type': 'application/json' };
   if (user === 'owner') headers.authorization = 'Bearer owner'; else if (user) url.searchParams.set('auth', token(user));
-  const response = await fetch(url, { method, headers, ...(value === undefined ? {} : { body: JSON.stringify(value) }) });
+  const response = await fetch(url, { method, headers, signal: AbortSignal.timeout(15000), ...(value === undefined ? {} : { body: JSON.stringify(value) }) });
   const text = await response.text(); let body; try { body = JSON.parse(text); } catch { body = text; }
   return { status: response.status, body };
 }
@@ -41,13 +42,15 @@ async function main() {
   await deny('anonymous blocked', 'GET', '/finance/ledger', undefined, null);
   await deny('outside account blocked', 'GET', '/finance/ledger', undefined, outsider);
   await deny('unverified email blocked', 'GET', '/finance/ledger', undefined, { ...applicant, emailVerified: false });
-  const claim = finance.claim(fields, applicant, 'claim-a', now);
+  const claim = finance.claim({ ...fields, receipt, payMethod: 'transfer', account: '【隔離測試】虛構收款帳號' }, applicant, 'claim-a', now);
   await allow('own application creation', 'PUT', '/finance/reimbursements/claim-a', claim, applicant);
   const ownReadback = await allow('applicant reads own persisted application', 'GET', '/finance/reimbursements/claim-a', undefined, applicant);
   assert.deepEqual(ownReadback, claim);
   await deny('another allowed officer cannot read private application', 'GET', '/finance/reimbursements/claim-a', undefined, otherApplicant);
   await deny('cannot create application for another uid', 'PUT', '/finance/reimbursements/claim-b', { ...claim, id: 'claim-b', byUid: chair.uid }, applicant);
   await deny('cannot preapprove own application', 'PUT', '/finance/reimbursements/claim-b', { ...claim, id: 'claim-b', status: 'approved' }, applicant);
+  await deny('remote receipt references cannot be submitted', 'PUT', '/finance/reimbursements/bad-receipt', { ...claim, id: 'bad-receipt', receipt: 'https://receipt.example.invalid/private.png' }, applicant);
+  await deny('active SVG receipt data cannot be submitted', 'PUT', '/finance/reimbursements/bad-receipt', { ...claim, id: 'bad-receipt', receipt: 'data:image/svg+xml;base64,PHN2Zy8+' }, applicant);
   await deny('officer cannot read entire private claim list', 'GET', '/finance/reimbursements', undefined, applicant);
   await allow('officer reads own claims with enforced query', 'GET', '/finance/reimbursements', undefined, applicant, { orderBy: JSON.stringify('byUid'), equalTo: JSON.stringify(applicant.uid) });
   await deny('officer cannot query someone else', 'GET', '/finance/reimbursements', undefined, applicant, { orderBy: JSON.stringify('byUid'), equalTo: JSON.stringify(chair.uid) });
@@ -68,6 +71,29 @@ async function main() {
   const rejectionReadback = await allow('applicant reads rejection evidence', 'GET', '/finance/reimbursements/claim-rejected', undefined, applicant);
   assert.equal(rejectionReadback.status, 'rejected'); assert.equal(rejectionReadback.rejectReason, rejected.rejectReason);
   await deny('rejected application cannot be silently reapproved', 'PUT', '/finance/reimbursements/claim-rejected', { ...rejected, status: 'approved', rejectReason: '' }, chair);
+  await deny('applicant cannot overwrite the rejected original while correcting', 'PUT', '/finance/reimbursements/claim-rejected', { ...rejectedClaim, receipt }, applicant);
+  const replacement = finance.resubmit(rejectionReadback, { ...fields, receipt, amount: 310, note: '【隔離測試】補齊收據' }, applicant, now);
+  const unlinkedReplacement = { ...replacement, resubmissionOf: '' };
+  await deny('reserved replacement key cannot omit its original link', 'PUT', '/finance/reimbursements/' + replacement.id, unlinkedReplacement, applicant);
+  await deny('replacement cannot branch under an arbitrary key', 'PUT', '/finance/reimbursements/second-replacement', { ...replacement, id: 'second-replacement' }, applicant);
+  await deny('replacement needs an existing original', 'PUT', '/finance/reimbursements/resub_missing', { ...replacement, id: 'resub_missing', resubmissionOf: 'missing' }, applicant);
+  await deny('an approved original cannot be resubmitted', 'PUT', '/finance/reimbursements/resub_claim-a', { ...replacement, id: 'resub_claim-a', resubmissionOf: 'claim-a' }, applicant);
+  const foreign = finance.claim(fields, otherApplicant, 'foreign-claim', now);
+  await allow('other officer creates own fixture', 'PUT', '/finance/reimbursements/foreign-claim', foreign, otherApplicant);
+  await allow('independent reviewer rejects other fixture', 'PUT', '/finance/reimbursements/foreign-claim', finance.review(foreign, chair, false, '請補件', now), chair);
+  await deny('applicant cannot link a replacement to another applicant', 'PUT', '/finance/reimbursements/resub_foreign-claim', { ...replacement, id: 'resub_foreign-claim', resubmissionOf: 'foreign-claim' }, applicant);
+  const concurrent = await Promise.all([request('PUT', '/finance/reimbursements/' + replacement.id, replacement, applicant), request('PUT', '/finance/reimbursements/' + replacement.id, replacement, applicant)]);
+  assert.equal(concurrent.filter(r => r.status === 200).length, 1, 'concurrent resubmission must create exactly one replacement');
+  assert.equal(concurrent.filter(r => [401,403].includes(r.status)).length, 1, 'the competing resubmission must be rejected'); count += 2;
+  const replacementReadback = await allow('applicant reloads corrected request including receipt', 'GET', '/finance/reimbursements/' + replacement.id, undefined, applicant);
+  assert.deepEqual(replacementReadback, replacement);
+  const retainedRejection = await allow('reloading still shows untouched original rejection evidence', 'GET', '/finance/reimbursements/claim-rejected', undefined, applicant);
+  assert.deepEqual(retainedRejection, rejected);
+  await deny('other officer cannot read the replacement receipt', 'GET', '/finance/reimbursements/' + replacement.id, undefined, otherApplicant);
+  const approvedReplacement = finance.review(replacementReadback, chair, true, '', now);
+  await deny('treasury cannot approve a corrected request', 'PUT', '/finance/reimbursements/' + replacement.id, approvedReplacement, treasury);
+  await deny('reviewer cannot change the original link', 'PUT', '/finance/reimbursements/' + replacement.id, { ...approvedReplacement, resubmissionOf: 'foreign-claim' }, chair);
+  await allow('independent reviewer approves the corrected request', 'PUT', '/finance/reimbursements/' + replacement.id, approvedReplacement, chair);
   const post = finance.posting(reviewed, [], treasury, now);
   await deny('posting claim alone is forbidden', 'PUT', '/finance/reimbursements/claim-a', post.claim, treasury);
   await deny('posting ledger alone is forbidden', 'PUT', '/finance/ledger/' + post.ledgerKey, post.ledger, treasury);
@@ -79,6 +105,22 @@ async function main() {
   const after = await allow('inspect fictional ledger after posting', 'GET', '/finance/ledger', undefined, treasury);
   assert.equal(Object.keys(after).length, 48); for (const [key,value] of Object.entries(history)) assert.deepEqual(after[key], value);
   count++;
+  const replacementPost = finance.posting(approvedReplacement, finance.rows(after), treasury, now);
+  await deny('requester cannot post their corrected request', 'PATCH', '/', replacementPost.updates, applicant);
+  await allow('treasury posts the corrected request atomically', 'PATCH', '/', replacementPost.updates, treasury);
+  await deny('corrected request posting replay is forbidden', 'PATCH', '/', replacementPost.updates, treasury);
+  const reloadedLedger = await allow('reloaded ledger contains exactly one posting per request', 'GET', '/finance/ledger', undefined, treasury);
+  assert.equal(Object.keys(reloadedLedger).length, 49);
+  assert.equal(Object.values(reloadedLedger).filter(entry => entry.ref === replacement.id).length, 1);
+  const reloadedReplacement = await allow('requester reloads linked posting and unchanged receipt', 'GET', '/finance/reimbursements/' + replacement.id, undefined, applicant);
+  assert.deepEqual(reloadedReplacement, replacementPost.claim); assert.equal(reloadedReplacement.receipt, receipt);
+  const legacy = { ...finance.claim(fields, applicant, 'legacy-receipt', now), receipt: 'https://receipt.example.invalid/historical' };
+  delete legacy.resubmissionOf;
+  await allow('seed one historic receipt fixture without rewriting its contents', 'PUT', '/finance/reimbursements/legacy-receipt', legacy, 'owner');
+  const reviewedLegacy = finance.review(legacy, chair, true, '', now);
+  await allow('historic attachment remains reviewable unchanged', 'PUT', '/finance/reimbursements/legacy-receipt', reviewedLegacy, chair);
+  const legacyReadback = await allow('historic attachment contents remain intact on reload', 'GET', '/finance/reimbursements/legacy-receipt', undefined, applicant);
+  assert.equal(legacyReadback.receipt, legacy.receipt); assert.equal(legacyReadback.status, 'approved');
   await deny('delete historical ledger entry forbidden', 'DELETE', '/finance/ledger/0', undefined, treasury);
   await deny('delete posted claim forbidden', 'DELETE', '/finance/reimbursements/claim-a', undefined, treasury);
   await deny('whole finance overwrite forbidden', 'PUT', '/finance', { ledger: {} }, club);
