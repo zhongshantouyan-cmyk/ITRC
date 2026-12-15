@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { CLUB_TOOLS, legacyToolRoutes } from '../client/src/ops/club-tools-catalog.js';
 
-const SHARED_ASSETS = ['itrc.css', 'itrc.js', 'itrc-auth.js', 'itrc-cloud.js', 'itrc-finance.js', 'itrc-roster.js'];
+const SHARED_ASSETS = ['itrc.css', 'itrc.js', 'itrc-auth.js', 'itrc-cloud.js', 'itrc-handoff.js', 'itrc-finance.js', 'itrc-roster.js'];
 const MIME = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8' };
 
 function escapeHtml(text) {

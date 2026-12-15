@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { auth } from './firebase';
+import { attachRequestAuth } from './context/live-auth';
 
 const api = axios.create({
     baseURL: import.meta.env.VITE_API_URL || '/api',
@@ -11,19 +11,7 @@ export const opsApi = axios.create({
 });
 
 // 帶上 Firebase ID token；過渡期若尚未以 Firebase 登入，退回舊的 localStorage token。
-const attachAuth = async (config) => {
-    const current = auth.currentUser;
-    if (current) {
-        const token = await current.getIdToken();
-        config.headers.Authorization = `Bearer ${token}`;
-    } else {
-        const legacy = localStorage.getItem('itrc_token');
-        if (legacy) config.headers.Authorization = `Bearer ${legacy}`;
-    }
-    return config;
-};
-
-api.interceptors.request.use(attachAuth);
-opsApi.interceptors.request.use(attachAuth);
+api.interceptors.request.use(config => attachRequestAuth(config));
+opsApi.interceptors.request.use(config => attachRequestAuth(config));
 
 export default api;

@@ -6,6 +6,7 @@ const { OpsError, assert } = require('./errors');
 const { emails } = require('./auth');
 const { assertActorActive } = require('./people');
 const { formatProviderDiagnostic } = require('./provider-diagnostics');
+const { createSourceHandoff, validateHandoffPayload, handoffPreview, applyHandoff } = require('./source-handoff');
 const { executeAction, isAdvisor, find, touch, audit, relevantObligations, clearApproval, obsoleteJobs, eventMissingFacts, httpsUrl, cleanFields, capturePostRevision } = require('./domain');
 
 const SYSTEM = {email:'system@itrc.local',name:'工作台排程',role:'advisor',canApprove:false,canDesign:false};
@@ -37,8 +38,9 @@ function parseSources(env) {
   catch { return []; }
 }
 
-function createOpsService({ db, store = createOpsStore(db), providers, env = process.env, now = () => new Date().toISOString() }) {
+function createOpsService({ db, store = createOpsStore(db), providers, readRTDB, env = process.env, now = () => new Date().toISOString() }) {
   const provider = () => providers || require('./providers');
+  const sourceHandoff = createSourceHandoff({readRTDB});
   async function sheetsCredentialMetadata(actor) {
     assert(isAdvisor(actor),403,'ADVISOR_REQUIRED','試算表服務身分只供社長或顧問查看。');
     assertActorActive(await store.read(),actor);
@@ -107,6 +109,24 @@ function createOpsService({ db, store = createOpsStore(db), providers, env = pro
     const payload = command.payload || {};
     assert(payload && typeof payload === 'object' && !Array.isArray(payload),400,'INVALID_PAYLOAD','資料格式不正確。');
     const fingerprint = createHash('sha256').update(JSON.stringify(canonical({action:command.action,id:command.id || '',expectedVersion:command.expectedVersion,payload}))).digest('hex');
+    if (['source.handoff-preview','source.handoff-apply'].includes(command.action)) {
+      const applying = command.action === 'source.handoff-apply';
+      validateHandoffPayload(payload,{apply:applying});
+      assert(!command.id && command.expectedVersion === undefined,400,'HANDOFF_TARGET_FIELDS','來源交接請使用來源識別；連結既有目標時請提供目標識別及版本。');
+      if (!applying) {
+        const source = await sourceHandoff.read(payload,now());
+        const current = await store.read();
+        assertActorActive(current,actor);
+        return {ok:true,record:handoffPreview(current,source,payload.targetKind)};
+      }
+      return store.mutate({actorEmail:actor.email,idempotencyKey:command.idempotencyKey,fingerprint,now:now(),authorize:state => assertActorActive(state,actor)},async state => {
+        // Replayed requests return the durable result before this read. New
+        // requests re-read Firebase and deduplicate inside the SQL transaction.
+        const stamp = now();
+        const source = await sourceHandoff.read(payload,stamp);
+        return applyHandoff(state,source,payload,actor,stamp);
+      });
+    }
     if (command.action === 'import.sheet-preview') return sheetPreview(actor,payload);
     if (command.action === 'jobs.run') {
       assert(isAdvisor(actor),403,'ADVISOR_REQUIRED','執行系統工作需要社長或顧問。');

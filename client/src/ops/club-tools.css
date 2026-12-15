@@ -16,6 +16,16 @@
 .club-tool-card p { margin:0 0 16px; color:var(--ops-muted,#6b777e); font-size:12px; line-height:1.8; }
 .club-tool-group { font-size:10px; font-weight:700; color:#597d76; letter-spacing:1px; }
 .club-tool-open { font-size:11px; color:var(--ops-blue,#416e8f); }
+.club-handoff-practice { padding:0 22px 22px; }
+.club-handoff-example { border:1px solid var(--ops-line,#dfe5e5); border-radius:10px; padding:20px; background:#fff; }
+.club-handoff-example h3 { margin:8px 0; font-size:17px; }
+.club-handoff-example p { color:var(--ops-muted,#6b777e); line-height:1.8; }
+.club-handoff-result { margin:16px 22px; padding:14px 18px; border:1px solid #ccdcd6; border-radius:9px; background:#f2f7f3; }
+.club-handoff-practice .club-handoff-result { margin:16px 0 0; }
+.club-handoff-result p { margin:0 0 8px; line-height:1.7; }
+.club-handoff-result strong { display:block; margin:0 0 12px; }
+.club-handoff-result.error { border-color:#e0c6c2; background:#fff5f3; color:#87443b; }
+.club-source-link { display:inline-block; color:var(--ops-blue,#416e8f); font-size:12px; margin:6px 10px 4px 0; }
 @media(max-width:700px) {
   .club-tool-heading { padding:17px; gap:12px; }
   .club-tool-frame { min-height:640px; height:calc(100dvh - 225px); }

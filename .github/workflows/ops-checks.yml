@@ -42,10 +42,12 @@ jobs:
       - name: Build production frontend
         run: npm --prefix client run build
       - name: Verify people, delivery, CSV mapping and demonstration boundaries
-        run: node --test --experimental-test-isolation=none client/src/ops/*.test.js client/src/utils/courseInfo.test.js
+        run: node --test --experimental-test-isolation=none client/src/ops/*.test.js client/src/context/live-auth.test.js client/src/utils/courseInfo.test.js
       - name: Verify protected operations proxy boundaries
         run: node --test --experimental-test-isolation=none client/server/ops-proxy.test.mjs
       - name: Verify finance, legacy cloud boundaries and unified tools
         run: node --test scripts/test-legacy-finance.cjs scripts/test-legacy-cloud.cjs scripts/test-unified-tools.mjs
       - name: Verify backup, legacy board migration and repeat-import safeguards
         run: node --test scripts/prepare-legacy-board-import.test.cjs scripts/migrate-legacy-board.test.cjs
+      - name: Verify account activation diagnostics remain offline and secret-free
+        run: node --test scripts/check-ops-integrations.test.cjs

@@ -1,5 +1,6 @@
 import { canOwn, isAdviser, EVENT_TYPES, eventMissingFacts, eventSpeakerText } from './model.js';
 import { isInactivePerson, personById } from './people.js';
+import { demoHandoffPreview } from './handoff.js';
 
 // Refresh the fictional practice seeds without changing or deleting live data.
 const KEY = 'itrc-ops-fictional-demo-v2';
@@ -106,7 +107,22 @@ export function performDemoAction(current, command) {
     if (!existing) state.jobs.push({ id: uuid(), version: 1, postId: post.id, copyVersion: post.copyVersion, type: 'canva', status: 'blocked_configuration', attempts: 0, lastError: '展示模式沒有外部 Canva 連線，沒有建立設計。', createdAt: now, updatedAt: now });
     post.stage = 'design_pending';
   };
-  if (action.startsWith('people.')) {
+  if (['source.handoff-preview', 'source.handoff-apply'].includes(action)) {
+    const preview = demoHandoffPreview(state, payload);
+    if (action === 'source.handoff-preview') return { state: current, result: { ok: true, record: preview } };
+    need(payload.sourceRevision === preview.sourceRevision, '來源已更新，請重新帶入。');
+    const records = state[payload.targetKind === 'event' ? 'events' : 'tasks'];
+    const existing = records.find(item => item.sourceKey === preview.sourceKey);
+    if (existing) return { state: current, result: { ok: true, record: existing, targetKind: payload.targetKind, created: false, alreadyLinked: true, warnings: preview.warnings } };
+    record = { ...preview.proposal, id: uuid(), version: 1, createdAt: now, updatedAt: now, createdByEmail: actor.email,
+      ownerEmail: '', ownerPersonId: '', status: 'todo', sourceKey: preview.sourceKey, sourceKind: preview.sourceKind, sourceId: preview.sourceId, sourceRevision: preview.sourceRevision, sourceLabel: preview.sourceLabel, sourceUrl: '', sourceDate: now.slice(0, 10),
+      ...(payload.targetKind === 'event' ? { confirmationStatus: 'draft' } : { dependsOn: [], requiredForCompletion: false }),
+    };
+    records.push(record);
+    state.audit.unshift({ id: uuid(), action, actorEmail: actor.email, entityId: record.id, fromVersion: null, toVersion: 1, createdAt: now, summary: record.title });
+    saveDemo(state);
+    return { state, result: { ok: true, record, targetKind: payload.targetKind, created: true, alreadyLinked: false, warnings: preview.warnings } };
+  } else if (action.startsWith('people.')) {
     need(isAdviser(actor), '請由管理顧問確認人員對照。');
     const fields = ['personId', 'name', 'email', 'title', 'group', 'lineName', 'term', 'status', 'sourceUrl', 'sourceRevision', 'contactSourceUrl'];
     need(Array.isArray(payload.people) && payload.people.length > 0 && payload.people.length <= 200, '每次更新 1–200 人。');
