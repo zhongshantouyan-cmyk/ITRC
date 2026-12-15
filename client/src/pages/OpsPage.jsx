@@ -125,13 +125,22 @@ function TaskRow({ task, data, busy, run, edit, compact = false }) {
 function Overview({ data, busy, run, edit, go, openEvent }) {
   const active = data.tasks.filter(task => task.status !== 'cancelled' && !legacyTask(task));
   const due = active.filter(task => taskState(task) !== 'done').sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
+  const day = today();
+  const unassigned = due.filter(t => !t.ownerPersonId && !t.ownerEmail);
+  const overdue = due.filter(t => t.dueDate && t.dueDate < day);
+  const own = due.filter(t => t.ownerPersonId
+    ? data.people.some(p => p.personId === t.ownerPersonId && p.email && p.email.toLowerCase() === data.actor.email?.toLowerCase())
+    : t.ownerEmail && t.ownerEmail.toLowerCase() === data.actor.email?.toLowerCase());
+  const [scope, setScope] = useState('all');
+  const shown = { all: due, own, overdue, unassigned }[scope];
   const events = data.events.filter(event => event.status !== 'done' && event.confirmationStatus !== 'cancelled').sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'));
   const drafts = data.posts.filter(post => !postDone(post));
   return <>
-    <div className="club-page-heading"><div><h2>社團的事，一起做完。</h2><p>今天要做什麼、誰在處理，這裡就看得到。</p></div><button className="ops-button primary" disabled={busy} onClick={() => edit('task')}>＋ 新增任務</button></div>
+    <div className="club-page-heading"><div><h2>正式工作台</h2><p>全社 {due.length} 項待辦，{overdue.length} 項逾期，{unassigned.length} 項未指派。 <a href="/ops">進入新版練習</a></p></div><button className="ops-button primary" disabled={busy} onClick={() => edit('task')}>＋ 新增任務</button></div>
     <div className="club-summary">{stateOptions.map(({ value, label }) => <button key={value} onClick={() => go('tasks')} className={'club-summary-card ' + value}><span>{label}</span><strong>{active.filter(task => taskState(task) === value).length}</strong><small>項任務</small></button>)}</div>
+    <div className="ops-segment" style={{display:'flex',flexWrap:'wrap',marginBottom:16}}>{[['all','全部待辦',due],['own','我的工作',own],['overdue','逾期',overdue],['unassigned','未指派',unassigned]].map(([key,label,items]) => <button key={key} aria-pressed={scope === key} className={scope === key ? 'active' : ''} onClick={() => setScope(key)}>{label} {items.length}</button>)}</div>
     <div className="club-home-columns"><Panel title="接下來要做" action={<button className="ops-text-button" onClick={() => go('tasks')}>全部任務 →</button>}>
-      {due.length ? due.slice(0, 6).map(task => <TaskRow key={task.id} task={task} data={data} busy={busy} run={run} edit={edit} compact />) : <Empty title="目前沒有待辦" detail="想到什麼事，隨手加進來就好。" />}
+      {shown.length ? shown.map(task => <TaskRow key={task.id} task={task} data={data} busy={busy} run={run} edit={edit} compact />) : <Empty title="目前沒有待辦" detail="可切換分類查看其他工作。" />}
     </Panel><Panel title="活動與宣傳" action={<button className="ops-text-button" onClick={() => go('activities')}>全部活動 →</button>}>
       {events.length ? events.slice(0, 5).map(event => <button className="club-upcoming" key={event.id} onClick={() => openEvent(event.id)}><span className="club-date-chip">{event.date ? event.date.slice(5).replace('-', '/') : '待定'}</span><span><strong>{event.title}</strong><small>{fullName(event, data.people)} · {data.posts.filter(post => post.eventId === event.id && !postDone(post)).length} 則宣傳處理中</small></span><span>→</span></button>) : <Empty title="還沒有活動" detail="新增活動後，文案和 Canva 連結會放在同一張卡。" />}
       {drafts.length > 0 && <p className="club-soft-note">還有 {drafts.length} 則宣傳可接著處理。</p>}
@@ -182,7 +191,7 @@ export default function OpsPage({ demo = false }) {
   const updateData = next => { const value = normalize(next); value.settings = { ...value.settings, mode: demo ? 'demo' : 'live' }; dataRef.current = value; setData(value); };
   const refresh = useCallback(async () => { setLoadError(''); try { updateData(demo ? loadDemo() : (await api.get('/ops/bootstrap')).data); } catch (error) { setLoadError(humanError(error)); } finally { setLoading(false); } }, [demo]);
   useEffect(() => { setLoading(true); setData(null); refresh(); }, [refresh]);
-  const go = next => { setNotice(null); setParams(next === 'overview' ? {} : CLUB_TOOLS.some(tool => tool.id === next) ? { tool: next } : { view: next }); requestAnimationFrame(() => mainRef.current?.focus({ preventScroll: true })); };
+  const go = next => { setNotice(null); setParams(next === 'overview' ? (demo ? {} : { view: 'overview' }) : CLUB_TOOLS.some(tool => tool.id === next) ? { tool: next } : { view: next }); requestAnimationFrame(() => mainRef.current?.focus({ preventScroll: true })); };
   const openEvent = id => { setParams({ view: 'activities', event: id }); setNotice(null); };
   const edit = (kind, record = null, defaults = {}) => setDialog({ type: 'record', kind, record, defaults });
   const execute = async (action, record, payload = {}) => {
